@@ -1,0 +1,87 @@
+<?php
+require_once 'config.php';
+
+if (!isset($_SESSION['user_id'])) {
+    http_response_code(401);
+    echo json_encode(['status' => 'error', 'message' => 'Unauthorized']);
+    exit;
+}
+
+$action = $_GET['action'] ?? $_POST['action'] ?? '';
+$user_id = $_SESSION['user_id'];
+
+// 1. Upload Story
+if ($action === 'upload_story' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+    $imageData = $_POST['image_data'] ?? '';
+    $caption = trim($_POST['caption'] ?? '');
+    
+    if (empty($imageData)) {
+        echo json_encode(['status' => 'error', 'message' => 'Image data required']);
+        exit;
+    }
+
+    // Save Base64 image to server uploads folder
+    $uploadDir = 'uploads/stories/';
+    if (!is_dir($uploadDir)) {
+        mkdir($uploadDir, 0755, true);
+    }
+
+    list($type, $imageData) = explode(';', $imageData);
+    list(, $imageData) = explode(',', $imageData);
+    $imageData = base64_decode($imageData);
+    
+    $fileName = 'story_' . $user_id . '_' . time() . '.jpg';
+    $filePath = $uploadDir . $fileName;
+
+    if (file_put_contents($filePath, $imageData)) {
+        $stmt = $pdo->prepare("INSERT INTO stories (user_id, image_url, caption, created_at) VALUES (?, ?, ?, NOW())");
+        $stmt->execute([$user_id, $filePath, $caption]);
+        echo json_encode(['status' => 'success', 'message' => 'Story uploaded successfully']);
+    } else {
+        echo json_encode(['status' => 'error', 'message' => 'Failed to save image file']);
+    }
+    exit;
+}
+
+// 2. Get Active Stories (Last 24 Hours)
+if ($action === 'get_stories') {
+    $stmt = $pdo->prepare("
+        SELECT s.*, u.fullname, u.username, u.avatar, 
+        (s.user_id = ?) as is_mine 
+        FROM stories s 
+        JOIN users u ON s.user_id = u.id 
+        WHERE s.created_at >= NOW() - INTERVAL 24 HOUR 
+        ORDER BY s.created_at DESC
+    ");
+    $stmt->execute([$user_id]);
+    $stories = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    echo json_encode($stories);
+    exit;
+}
+
+// 3. Record Story View
+if ($action === 'view_story' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+    $storyId = $_POST['story_id'] ?? 0;
+    if ($storyId) {
+        $stmt = $pdo->prepare("INSERT IGNORE INTO story_views (story_id, viewer_id, viewed_at) VALUES (?, ?, NOW())");
+        $stmt->execute([$storyId, $user_id]);
+        echo json_encode(['status' => 'success']);
+    }
+    exit;
+}
+
+// 4. Get Story Viewers List
+if ($action === 'get_story_viewers') {
+    $storyId = $_GET['story_id'] ?? 0;
+    $stmt = $pdo->prepare("
+        SELECT u.id, u.fullname, u.username, u.avatar, sv.viewed_at 
+        FROM story_views sv 
+        JOIN users u ON sv.viewer_id = u.id 
+        WHERE sv.story_id = ? 
+        ORDER BY sv.viewed_at DESC
+    ");
+    $stmt->execute([$storyId]);
+    $viewers = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    echo json_encode(['status' => 'success', 'viewers' => $viewers]);
+    exit;
+}
